@@ -1,0 +1,338 @@
+#!/usr/bin/perl
+
+use constant {
+    BOARDSIZE  => 8,	    # y by x boardsize
+    STARTX     => 2,	    # x coord of first knight
+    STARTY     => 2,	    # y coord of first knight
+    ITERATIONS => 10000,    # display grid each ... iterations. Always 1 when -v
+};
+use Data::Dumper;
+use Getopt::Std;
+use strict;
+
+# Default run options
+my %opts = ( b => BOARDSIZE,
+	     x => STARTX,
+	     y => STARTY,
+	     c => undef,
+	     v => undef,
+	     i => ITERATIONS );
+
+# Check usage or show info and stop.
+die <<"EOF" unless (getopts("b:x:y:cvi:g:", \%opts));
+
+Usage: $0 [-b BOARDSIZE -x STARTX -y STARTY -c -v -i ITERATIONS -g IMG.GIF ]
+Where:
+  -b BOARDSIZE              - specifies the chessboard size, default 8
+  -x STARTX, -y STARTY      - specifies the starting position of the first knight,
+                              default 2,2 (zero-based offsets)
+  -c                        - select circular knight tour, default is just to
+                              occupy all tiles
+  -v                        - verbose mode, shows workings of the algorithm
+  -i ITERATIONS             - shows board each ITERATIONS turns, default
+                              is 10000. When -v is given then defaults to 1.
+  -g IMG.GIF                - produce gif after succesful solution (requires
+			      ImageMagick command line tools)
+
+EOF
+
+my @transitions = ( # Knight jumps: offsets from a given x,y
+		    [ 1, -2], [ 2, -1], [ 2,  1], [ 1,  2],
+		    [-1,  2], [-2,  1], [-2, -1], [-1, -2]
+		  );
+
+# The chess board, linear representation
+my @board;
+
+# Iteration count
+my $iteration = 0;
+
+# Print verbose message when -v was given
+sub msg {
+    return unless ($opts{v});
+    print(@_);
+}
+
+# Return number on a tile on the board
+sub gettile {
+    my ($x, $y) = @_;
+    return -1 if ($x < 0 or $x >= $opts{b} or
+		  $y < 0 or $y >= $opts{b});
+    my $c = $x * $opts{b} + $y;
+    return $board[$c];
+}
+
+# Set number on a tile on the board
+sub settile {
+    my ($x, $y, $nr) = @_;
+    return if ($x < 0 or $x >= $opts{b} or
+	       $y < 0 or $y >= $opts{b});
+    my $c = $x * $opts{b} + $y;
+    $board[$c] = $nr;
+}
+
+# Return weight of a tile; ie how attractive it is to jump on it
+sub weight($$) {
+    my ($x, $y) = @_;
+
+    # Must lie within the board, and not visited yet
+    return undef if (gettile($x, $y)) != 0;
+
+    # Weight is the distance from the board side + the # of free
+    # connections to other tiles.
+    # The board side distance is multiplied by 10 to have a good offset.
+    my $ret;
+    if ($x == 0 or $x == $opts{b} - 1) {
+	if ($y == 0 or $y == $opts{b} - 1) {
+	    $ret = 10;
+	} else {
+	    $ret = 20;
+	}
+    } elsif ($y == 0 or $y == $opts{b} - 1) {
+	if ($x == 0 or $x == $opts{b} - 1) {
+	    $ret = 10;
+	} else {
+	    $ret = 20;
+	}
+    } else {
+	$ret = 30;
+    }
+
+    for my $t (@transitions) {
+	$ret++ if (gettile($x + $$t[0], $y + $$t[1]) == 0);
+    }
+    return $ret;
+}
+
+# Display the board
+sub display() {
+    print('   +');
+    for my $x (0 .. $opts{b} - 1) {
+	print('----+');
+    }
+    print("\n");
+    for my $y (0 .. $opts{b} - 1) {
+	printf('%2d |', $y);
+	for my $x (0 .. $opts{b} - 1) {
+	    printf('%3d |', gettile($x, $y));
+	}
+	print("\n");
+	print('   +');
+	for my $x (0 .. $opts{b} - 1) {
+	    print('----+');
+	}
+	print("\n");
+    }
+    print('    ');
+    for my $x (0 .. $opts{b} - 1) {
+	printf('%3d  ', $x);
+    }
+    print("\n");
+}
+
+# Sort the candidates where we may jump for attractiveness
+sub sortcandidates {
+    my @cand = @_;
+    my @ret;
+
+    while (1) {
+	my $lowind = -1;
+	my $lowval;
+	for my $i (0..$#cand) {
+	    my $cc = $cand[$i];
+	    next if ($$cc[2] < 0);
+	    if ($lowind == -1 or $lowval > $$cc[2]) {
+		$lowind = $i;
+		$lowval = $$cc[2];
+	    }
+	}
+	if ($lowind > -1) {
+	    push(@ret, [ $cand[$lowind][0],
+			 $cand[$lowind][1],
+			 $cand[$lowind][2] ]);
+	    $cand[$lowind][2] = -1;
+	} else {
+	    last;
+	}
+    }
+     return @ret;
+}
+
+# Solve for a given x,y and jump number
+sub solve($$$) {
+    my ($x, $y, $nr) = @_;
+
+    # Target tile must be unoccupied
+    if (gettile($x, $y) != 0) {
+	msg("Iteration ", $iteration + 1, ", piece $nr at $x,$y does not fit\n");
+	return undef;
+    }	
+    settile($x, $y, $nr);
+    ++$iteration;
+
+    # Print board if requested
+    if ($opts{v} or $iteration % $opts{i} == 0) {
+	print("\n",
+	      '-' x 79, "\n",
+	      "Iteration $iteration, placing piece $nr at $x,$y:\n");
+	display();
+	print("\n");
+    }
+
+    # Done yet, or recurse down?
+    if ($nr == $opts{b} * $opts{b}) {
+	# Last piece. Place it or check circularity.
+	if (! $opts{c}) {
+	    msg("Last piece, non-circular tour, done.\n");
+	    return 1;
+	} else {
+	    for my $t (@transitions) {
+		my $newx = $x + $$t[0];
+		my $newy = $y + $$t[1];
+		msg("Last piece, checking that $newx,$newy is tile 1 ",
+		    "to ensure circularity\n");
+		return 1 if (gettile($newx, $newy) == 1);
+	    }
+	    settile($x, $y, 0);
+	    return undef;
+	}
+    } elsif ($nr == $opts{b} * $opts{b} - 1) {
+	# One but last piece. Place it without checking next-candidates'
+	# connectivity and place the last one.
+	for my $t (@transitions) {
+	    my $newx = $x + $$t[0];
+	    my $newy = $y + $$t[1];
+	    return 1 if (solve($newx, $newy, $nr + 1));
+	}
+	settile($x, $y, 0);
+	return undef;
+    } else {
+	# List next candidates, order by least-weight
+	# This is Warnsdorff's rule.
+	my @candidates;
+	for my $t (@transitions) {
+	    my $newx = $x + $$t[0];
+	    my $newy = $y + $$t[1];
+
+	    # Candidate must be a free tile that's attractive.
+	    next if (gettile($newx, $newy) != 0);
+	    if (my $wt = weight($newx, $newy)) {
+		push(@candidates, [ $newx, $newy, $wt ]);
+		msg("Candidate $x,$y -> $newx,$newy: ",
+		    "$newx,$newy has $wt weight\n");
+	    }
+	    @candidates = sortcandidates(@candidates);
+	}
+
+	# Verbosity: printing of candidates
+	msg("Candidates for iteration ", $iteration + 1,
+	    ", piece ", $nr + 1, ": ");
+	if ($#candidates > -1) {
+	    for my $c (@candidates) {
+		msg($$c[0], ',', $$c[1], ' ');
+	    }
+	} else {
+	    msg("NONE");
+	}
+	msg("\n");
+
+	# Try candidates, most attractive first, and recurse deeper
+	for my $i (0..$#candidates) {
+	    msg("About to try index $i of candidate list ");
+	    for my $c (@candidates) {
+		msg($$c[0], ',', $$c[1], '(', $$c[2], ') ');
+	    }
+	    msg("\n");
+	    my $c = $candidates[$i];
+	    return 1 if (solve($$c[0], $$c[1], $nr + 1));
+	}
+    }
+
+    # Recursive calls didn't succeed. Take back the piece and retry
+    # next candidate.
+    msg("Iteration $iteration: taking back piece $nr from $x,$y\n");
+    settile($x, $y, 0);
+
+    return undef;
+}
+
+# Find a position on the board, return x,y
+sub findpos($) {
+    my $p = shift;
+    for my $x (0..$opts{b} - 1) {
+	for my $y (0..$opts{b} - 1) {
+	    return ($x,$y) if (gettile($x, $y) == $p);
+	}
+    }
+    die("Failed to find position $p on the board\n");
+}
+
+# Create a gif if requested so
+sub makegif() {
+    # Image size is 30 pixels per tile.
+    # Any coord (x,y) starts in the image at (x*30 + 15, y*30 + 15)
+    my $imgsz = $opts{b} * 30;
+
+    # Here is the string to start the image.
+    my $cmd = "convert -size ${imgsz}x${imgsz} xc:skyblue" .
+              " -fill black -stroke black";
+
+    # Here is the string to create dots. They have a 2pt radius.
+    for my $x (0..$opts{b} - 1) {
+	for my $y (0..$opts{b} - 1) {
+	    my $imgx = $x * 30 + 15;
+	    my $imgy = $y * 30 + 15;
+	    my $endx = $imgx + 2;
+	    my $endy = $imgy + 2;
+	    $cmd .= " -draw \"circle $imgx,$imgy $endx,$endy\"";
+	}
+    }
+
+    # Next we connect the dots. This isn't stored in a too neat way
+    # so we need to re-analyze the board.
+    for (my $cur = 1; $cur < $opts{b} * $opts{b}; $cur++) {
+	my ($x1, $y1) = findpos($cur);
+	my ($x2, $y2) = findpos($cur + 1);
+	$x1 = $x1 * 30 + 15;
+	$y1 = $y1 * 30 + 15;
+	$x2 = $x2 * 30 + 15;
+	$y2 = $y2 * 30 + 15;
+	$cmd .= " -draw \"line $x1,$y1 $x2,$y2\"";
+    }
+    # Close circularity if this is a circular path
+    if ($opts{c}) {
+	my ($x1, $y1) = findpos(1);
+	my ($x2, $y2) = findpos($opts{b} * $opts{b});
+	$x1 = $x1 * 30 + 15;
+	$y1 = $y1 * 30 + 15;
+	$x2 = $x2 * 30 + 15;
+	$y2 = $y2 * 30 + 15;
+	$cmd .= " -draw \"line $x1,$y1 $x2,$y2\"";
+    }
+
+    # Create the image
+    $cmd .= " $opts{g}";
+    system($cmd) and die("convert failed, command was:\n$cmd\n");
+}
+
+
+# Main invocation.
+# Clear board (zero out)
+for my $x (0 .. $opts{b} - 1) {
+    for my $y (0 .. $opts{b} - 1) {
+	settile($x, $y, 0);
+    }
+}
+
+# Place first move on x,y and solve.
+if (solve($opts{x}, $opts{y}, 1)) {
+    print("Solved after $iteration iterations:\n");
+    display();
+    makegif() if ($opts{g});
+} else {
+    print("Not solved, final state:\n");
+    display();
+    exit(1);
+}
+
+
